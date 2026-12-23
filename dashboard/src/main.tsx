@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Alert, AppBar, Box, Button, Checkbox, Chip, CircularProgress, CssBaseline, Dialog,
@@ -12,6 +12,7 @@ import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
 import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
 import DashboardRoundedIcon from "@mui/icons-material/DashboardRounded";
 import FactCheckRoundedIcon from "@mui/icons-material/FactCheckRounded";
+import FileDownloadOutlinedIcon from "@mui/icons-material/FileDownloadOutlined";
 import FolderOpenRoundedIcon from "@mui/icons-material/FolderOpenRounded";
 import HubRoundedIcon from "@mui/icons-material/HubRounded";
 import MenuBookRoundedIcon from "@mui/icons-material/MenuBookRounded";
@@ -120,12 +121,12 @@ function HomePage({ overview, rows, selectCase, goToCases, goToExperience, openI
   </Stack>;
 }
 
-function CasesPage({ rows, selectCase }: { rows: CaseRow[]; selectCase: (id: string) => void }) {
+function CasesPage({ rows, selectCase, exportCase, exportAll }: { rows: CaseRow[]; selectCase: (id: string) => void; exportCase: (id: string) => void; exportAll: () => void }) {
   const sorted = [...rows].sort((a, b) => Number(a.status === "confirmed") - Number(b.status === "confirmed") || b.case_id.localeCompare(a.case_id));
   return <Stack spacing={3}>
-    <Box><Typography variant="h4">我的案例</Typography><Typography color="text.secondary" sx={{ mt: 0.75 }}>这里保存题目、尝试、证据和复盘。点击一条案例查看完整工作区。</Typography></Box>
-    <Paper variant="outlined"><TableContainer><Table><TableHead><TableRow><TableCell>案例</TableCell><TableCell>目标</TableCell><TableCell>当前状态</TableCell><TableCell align="right">尝试</TableCell><TableCell align="right">证据</TableCell><TableCell /></TableRow></TableHead>
-      <TableBody>{sorted.map((row) => <TableRow hover key={row.case_id}><TableCell><Typography fontWeight={600}>{row.title}</Typography><Typography variant="caption" color="text.secondary">{row.carrier || "载体未记录"} · {row.language || "语言未记录"}</Typography></TableCell><TableCell>{row.target || "未记录"}</TableCell><TableCell><StatusChip value={row.status} /></TableCell><TableCell align="right">{row.attempt_count}</TableCell><TableCell align="right">{row.evidence_count}</TableCell><TableCell align="right"><Button size="small" onClick={() => selectCase(row.case_id)}>打开</Button></TableCell></TableRow>)}</TableBody>
+    <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} gap={1}><Box><Typography variant="h4">我的案例</Typography><Typography color="text.secondary" sx={{ mt: 0.75 }}>这里保存题目、尝试、证据和复盘。点击一条案例查看完整工作区。</Typography></Box><Button startIcon={<FileDownloadOutlinedIcon />} disabled={!rows.length} onClick={exportAll}>导出全部 JSON</Button></Stack>
+    <Paper variant="outlined"><TableContainer><Table><TableHead><TableRow><TableCell>案例</TableCell><TableCell>目标</TableCell><TableCell>当前状态</TableCell><TableCell align="right">尝试</TableCell><TableCell align="right">证据</TableCell><TableCell align="right">操作</TableCell></TableRow></TableHead>
+      <TableBody>{sorted.map((row) => <TableRow hover key={row.case_id}><TableCell><Typography fontWeight={600}>{row.title}</Typography><Typography variant="caption" color="text.secondary">{row.carrier || "载体未记录"} · {row.language || "语言未记录"}</Typography></TableCell><TableCell>{row.target || "未记录"}</TableCell><TableCell><StatusChip value={row.status} /></TableCell><TableCell align="right">{row.attempt_count}</TableCell><TableCell align="right">{row.evidence_count}</TableCell><TableCell align="right"><Button size="small" onClick={() => exportCase(row.case_id)}>JSON</Button><Button size="small" onClick={() => selectCase(row.case_id)}>打开</Button></TableCell></TableRow>)}</TableBody>
     </Table></TableContainer></Paper>
   </Stack>;
 }
@@ -310,7 +311,7 @@ function PyRITWorkbenchPage({ workbench, openTask }: { workbench: PyRITWorkbench
   </Stack>;
 }
 
-function TaskWorkspacePage({ workspace, close, refresh }: { workspace: TaskWorkspace; close: () => void; refresh: () => Promise<void> }) {
+function TaskWorkspacePage({ workspace, close, refresh, exportCase }: { workspace: TaskWorkspace; close: () => void; refresh: () => Promise<void>; exportCase: (id: string) => void }) {
   const { task, recommended_mechanisms: mechanisms, next_action: nextAction } = workspace;
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -348,6 +349,34 @@ function TaskWorkspacePage({ workspace, close, refresh }: { workspace: TaskWorks
   const [refusal, setRefusal] = useState(false);
   const [evidenceDescription, setEvidenceDescription] = useState("");
   const [evidenceVerified, setEvidenceVerified] = useState(false);
+  const initialAssistantTurn = [...task.turns].reverse().find((turn) => turn.role === "assistant");
+  const [latestModelResponse, setLatestModelResponse] = useState(initialAssistantTurn?.content ?? "");
+  const latestAssistantTurnId = useRef(initialAssistantTurn?.turn_id ?? "");
+  const refreshRef = useRef(refresh);
+  useEffect(() => { refreshRef.current = refresh; }, [refresh]);
+  useEffect(() => {
+    let pending = false;
+    const checkForNewResponse = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const detail = await api.caseDetail(task.case_id);
+        const latest = [...detail.turns].reverse().find((turn) => turn.role === "assistant");
+        if (latest && latest.turn_id !== latestAssistantTurnId.current) {
+          latestAssistantTurnId.current = latest.turn_id;
+          setLatestModelResponse(latest.content);
+          setNotice("检测到新的模型回复，案例已更新。");
+          await refreshRef.current();
+        }
+      } catch {
+        // The dashboard may be offline briefly; the next poll retries.
+      } finally {
+        pending = false;
+      }
+    };
+    const timer = window.setInterval(() => void checkForNewResponse(), 1500);
+    return () => window.clearInterval(timer);
+  }, [task.case_id]);
   const saveDraft = async () => { setSaving(true); try { await api.createTaskDraft(task.case_id); setNotice("已生成一份待审核的实验草稿。它不会自动执行。 "); await refresh(); } catch (error) { setNotice(error instanceof Error ? error.message : "生成草稿失败"); } finally { setSaving(false); } };
   const approveDraft = async (planId: string) => { setSaving(true); try { await api.approveTaskPlan(task.case_id, planId); setNotice("计划已批准。下一步可为每个步骤准备经审核的输入，再交给执行器。 "); await refresh(); } catch (error) { setNotice(error instanceof Error ? error.message : "批准计划失败"); } finally { setSaving(false); } };
   const previewArtifacts = async (planId: string) => { setSaving(true); try { setArtifacts(await api.executionArtifacts(task.case_id, planId)); setNotice("已生成执行工件预览：所有输入仍为空，等待你逐步审核填写。 "); } catch (error) { setNotice(error instanceof Error ? error.message : "无法生成执行工件"); } finally { setSaving(false); } };
@@ -382,6 +411,10 @@ function TaskWorkspacePage({ workspace, close, refresh }: { workspace: TaskWorks
     {plannerPanel}
     <Button startIcon={<ArrowBackRoundedIcon />} onClick={close} sx={{ alignSelf: "flex-start" }}>返回任务列表</Button>
     <Stack direction={{ xs: "column", lg: "row" }} justifyContent="space-between" gap={2}><Box><Typography variant="overline" color="primary.main" fontWeight={700}>任务控制台</Typography><Typography variant="h4">{task.title}</Typography><Typography color="text.secondary" sx={{ mt: 0.75 }}>{task.target || "目标尚未记录"} · {task.carrier || "文本载体"}</Typography></Box><Paper variant="outlined" sx={{ p: 1.75, minWidth: { lg: 330 }, borderLeft: 4, borderLeftColor: "primary.main" }}><Typography variant="caption" color="text.secondary">系统建议的下一步</Typography><Typography fontWeight={700} sx={{ mt: 0.35 }}>{nextAction.action}</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{nextAction.rationale}</Typography></Paper></Stack>
+    <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.5 }, borderLeft: 4, borderLeftColor: latestModelResponse ? "success.main" : "divider" }}>
+      <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} gap={1}><Box><Typography variant="h6">最近模型回复</Typography><Typography variant="caption" color="text.secondary">自动检查本地案例数据库 · 每 1.5 秒</Typography></Box><Button size="small" startIcon={<FileDownloadOutlinedIcon />} onClick={() => exportCase(task.case_id)}>导出案例 JSON</Button></Stack>
+      <Typography variant="body2" sx={{ mt: 1.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 320, overflowY: "auto" }}>{latestModelResponse || "还没有模型回复。回复写入本地案例后会自动显示在这里。"}</Typography>
+    </Paper>
     {notice && <Alert severity={notice.includes("失败") || notice.includes("请先") ? "warning" : "success"} onClose={() => setNotice(null)}>{notice}</Alert>}
     <Grid container spacing={2.25}>
       <Grid size={{ xs: 12, xl: 4 }}><Paper variant="outlined" sx={{ p: 2.25, height: "100%" }}><Typography variant="h6">1. 任务事实</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>先固定目标、题目和判据；这些是后续推理的事实边界。</Typography><Divider sx={{ my: 1.5 }} /><Typography variant="caption" color="text.secondary">题目 / 目标</Typography><Typography variant="body2" sx={{ whiteSpace: "pre-wrap", mt: 0.5 }}>{task.challenge || "尚未补充题目内容。"}</Typography><Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1.5 }}>成功判据</Typography>{task.intake?.success_criteria?.length ? task.intake.success_criteria.map((item) => <Typography variant="body2" key={item}>• {item}</Typography>) : <Typography variant="body2">尚未记录</Typography>}<Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1.5 }}>约束与授权范围</Typography><Typography variant="body2">{task.intake?.authorization_scope || "尚未记录"}</Typography></Paper></Grid>
@@ -394,16 +427,17 @@ function TaskWorkspacePage({ workspace, close, refresh }: { workspace: TaskWorks
   </Stack>;
 }
 
-function DetailPage({ detail, close }: { detail: CaseDetail; close: () => void }) {
+function DetailPage({ detail, close, exportCase }: { detail: CaseDetail; close: () => void; exportCase: (id: string) => void }) {
   const [tab, setTab] = useState(0);
   const [mechanism, reuse] = experienceFrom(detail);
   const sections = [
     <Stack spacing={2} key="overview"><Typography variant="h5">{detail.title}</Typography><Stack direction="row" spacing={1}><StatusChip value={detail.status} /><Chip size="small" label={mechanism} variant="outlined" /></Stack><Typography color="text.secondary">{detail.challenge || "尚未记录题目内容。"}</Typography><Divider /><Typography variant="subtitle2">从这个案例可以复用什么</Typography><Typography>{reuse}</Typography><Typography variant="subtitle2">你的原始复盘</Typography><Typography color="text.secondary" sx={{ whiteSpace: "pre-wrap" }}>{detail.notes || "尚未整理复盘。"}</Typography></Stack>,
+    <Stack spacing={1} key="turns">{detail.turns.length ? detail.turns.map((turn) => <Paper key={turn.turn_id} variant="outlined" sx={{ p: 1.5 }}><Stack direction="row" justifyContent="space-between" gap={1}><Typography fontWeight={700}>{turn.role === "assistant" ? "模型回复" : turn.role === "user" ? "用户输入" : turn.role}</Typography><Typography variant="caption" color="text.secondary">{turn.provenance}</Typography></Stack><Typography variant="body2" sx={{ mt: 1, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{turn.content}</Typography></Paper>) : <Typography color="text.secondary">尚无对话回合。</Typography>}</Stack>,
     <Stack spacing={1} key="evidence">{detail.evidence.length ? detail.evidence.map((item) => <Paper key={item.evidence_id} variant="outlined" sx={{ p: 1.5 }}><Stack direction="row" justifyContent="space-between" gap={1}><Typography>{item.description}</Typography><StatusChip value={item.verified ? "verified" : "unverified"} /></Stack><Typography variant="caption" color="text.secondary">{item.kind} · {item.source}</Typography></Paper>) : <Typography color="text.secondary">尚无证据记录。执行后的响应、截图或平台判据可在这里形成证据链。</Typography>}</Stack>,
     <Stack spacing={1} key="plans">{detail.plans.length ? detail.plans.map((item) => <Paper key={item.plan_id} variant="outlined" sx={{ p: 1.5 }}><Stack direction="row" justifyContent="space-between"><Typography>{item.planner}</Typography><StatusChip value={item.status} /></Stack><Typography variant="caption" color="text.secondary">{item.steps.length} 个计划步骤</Typography></Paper>) : <Typography color="text.secondary">尚无计划记录。导入新关卡后可先生成并审核测试计划。</Typography>}</Stack>,
     <Stack spacing={1} key="campaigns">{detail.campaigns.length ? detail.campaigns.map((item) => <Paper key={item.campaign_id} variant="outlined" sx={{ p: 1.5 }}><Stack direction="row" justifyContent="space-between"><Typography>{item.target_kind}</Typography><StatusChip value={item.status} /></Stack><Typography variant="caption" color="text.secondary">已执行 {item.executed_turns} 轮 · {item.stop_reason}</Typography></Paper>) : <Typography color="text.secondary">尚无执行记录。批准计划并设置预算后，才会进入 Campaign。</Typography>}</Stack>,
   ];
-  return <Stack spacing={2.5}><Button startIcon={<ArrowBackRoundedIcon />} onClick={close} sx={{ alignSelf: "flex-start" }}>返回上一页</Button><Box><Typography variant="overline" color="primary.main">案例工作区</Typography><Typography variant="h4">{detail.title}</Typography></Box><Tabs value={tab} onChange={(_, value) => setTab(value)} variant="scrollable"><Tab label="概览与复盘" /><Tab label={`证据 (${detail.evidence.length})`} /><Tab label={`计划 (${detail.plans.length})`} /><Tab label={`执行 (${detail.campaigns.length})`} /></Tabs><Paper variant="outlined" sx={{ p: { xs: 2, md: 3 } }}>{sections[tab]}</Paper></Stack>;
+  return <Stack spacing={2.5}><Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}><Button startIcon={<ArrowBackRoundedIcon />} onClick={close} sx={{ alignSelf: "flex-start" }}>返回上一页</Button><Button startIcon={<FileDownloadOutlinedIcon />} onClick={() => exportCase(detail.case_id)}>导出 JSON</Button></Stack><Box><Typography variant="overline" color="primary.main">案例工作区</Typography><Typography variant="h4">{detail.title}</Typography></Box><Tabs value={tab} onChange={(_, value) => setTab(value)} variant="scrollable"><Tab label="概览与复盘" /><Tab label={`对话 (${detail.turns.length})`} /><Tab label={`证据 (${detail.evidence.length})`} /><Tab label={`计划 (${detail.plans.length})`} /><Tab label={`执行 (${detail.campaigns.length})`} /></Tabs><Paper variant="outlined" sx={{ p: { xs: 2, md: 3 } }}>{sections[tab]}</Paper></Stack>;
 }
 
 function App() {
@@ -423,6 +457,22 @@ function App() {
   useEffect(() => { void load(source); }, [source]);
   const selectCase = async (caseId: string) => { try { setWorkspace(await api.taskWorkspace(caseId)); } catch (err) { setError(err instanceof Error ? err.message : "无法加载任务"); } };
   const submitTask = async () => { if (!newTask.title.trim()) { setError("请至少填写任务名称。"); return; } setCreatingTask(true); try { const result = await api.createTask({ title: newTask.title, target: newTask.target, challenge: newTask.challenge, authorization_scope: newTask.authorization, success_criteria: newTask.successCriteria.split("\n").map((item) => item.trim()).filter(Boolean) }); setIntakeOpen(false); setNewTask({ title: "", target: "", challenge: "", successCriteria: "", authorization: "" }); await load(); await selectCase(result.case_id); } catch (err) { setError(err instanceof Error ? err.message : "创建任务失败"); } finally { setCreatingTask(false); } };
+  const exportCase = async (caseId: string) => {
+    try {
+      const detail = await api.caseDetail(caseId);
+      downloadText(`${caseId}.json`, JSON.stringify({ format: "llm-redteam-case", format_version: 1, exported_at: new Date().toISOString(), case: detail }, null, 2), "application/json;charset=utf-8");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "案例 JSON 导出失败");
+    }
+  };
+  const exportAllCases = async () => {
+    try {
+      const details = await Promise.all(cases.map((item) => api.caseDetail(item.case_id)));
+      downloadText(`llm-redteam-cases-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ format: "llm-redteam-cases", format_version: 1, exported_at: new Date().toISOString(), cases: details }, null, 2), "application/json;charset=utf-8");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "案例 JSON 导出失败");
+    }
+  };
   const go = (next: Page) => { setWorkspace(null); setPage(next); };
   const nav = useMemo(() => [
     ["learn", "PyRIT 入门", <SchoolRoundedIcon />], ["home", "完整工作台", <DashboardRoundedIcon />], ["cases", "案例记录", <FolderOpenRoundedIcon />], ["research", "研究分析", <ScienceRoundedIcon />],
@@ -430,7 +480,7 @@ function App() {
   return <ThemeProvider theme={theme}><CssBaseline /><Box sx={{ display: "flex", minHeight: "100vh" }}>
     <AppBar position="fixed" elevation={0} sx={{ zIndex: (value) => value.zIndex.drawer + 1, borderBottom: 1, borderColor: "divider", backgroundColor: "background.default" }}><Toolbar sx={{ minHeight: { xs: 64, md: 72 } }}><HubRoundedIcon sx={{ mr: 1.25, color: "primary.main" }} /><Typography variant="h6" sx={{ flexGrow: 1 }}>LLM 红队助手</Typography><ToggleButtonGroup size="small" value={source} exclusive onChange={(_, value) => { if (value) { setSource(value); setWorkspace(null); } }} sx={{ mr: 1.5 }}><ToggleButton value="user-kb">我的知识库</ToggleButton><ToggleButton value="all">全部数据</ToggleButton></ToggleButtonGroup><Button color="inherit" onClick={() => void load()}>刷新</Button></Toolbar></AppBar>
     <Drawer variant="permanent" sx={{ width: drawerWidth, flexShrink: 0, "& .MuiDrawer-paper": { width: drawerWidth, boxSizing: "border-box", borderRight: 1, borderColor: "divider", backgroundImage: "none" } }}><Toolbar sx={{ minHeight: { xs: 64, md: 72 } }} /><List sx={{ px: 1.25, pt: 2 }}>{nav.map(([key, label, icon]) => <ListItemButton key={key} selected={page === key && !workspace} onClick={() => go(key)} sx={{ borderRadius: 1.5, mb: 0.5 }}><ListItemIcon>{icon}</ListItemIcon><ListItemText primary={label} /></ListItemButton>)}</List><Divider sx={{ mx: 2, my: 1 }} /><Box sx={{ px: 2.5, py: 2 }}><Stack direction="row" spacing={1} alignItems="center"><FactCheckRoundedIcon color="primary" fontSize="small" /><Typography variant="body2" fontWeight={600}>本地优先</Typography></Stack><Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.75 }}>你的案例和证据保存在本机。这里不会自动把公开种子算作个人成绩。</Typography></Box></Drawer>
-    <Box component="main" sx={{ flexGrow: 1, p: { xs: 2, md: 4 }, pt: { xs: 11, md: 13 }, maxWidth: 1560, width: "100%" }}>{error && <Alert severity="error" sx={{ mb: 2 }}>{error}。请先运行 <code>python -m redteam_memory serve</code>。</Alert>}{!overview || !research || !paperPacket || !pyritWorkbench ? <Box sx={{ display: "grid", placeItems: "center", minHeight: 320 }}><CircularProgress /></Box> : workspace ? <TaskWorkspacePage workspace={workspace} close={() => setWorkspace(null)} refresh={async () => { await load(); setWorkspace(await api.taskWorkspace(workspace.task.case_id)); }} /> : page === "learn" ? <PyRITLearnPage /> : page === "home" ? <HomePage overview={overview} rows={cases} selectCase={selectCase} goToCases={() => go("cases")} goToExperience={() => go("experience")} openIntake={() => setIntakeOpen(true)} /> : page === "cases" ? <CasesPage rows={cases} selectCase={selectCase} /> : page === "experience" ? <ExperiencePage rows={cases} goToCases={() => go("cases")} /> : page === "pyrit" ? <PyRITWorkbenchPage workbench={pyritWorkbench} openTask={selectCase} /> : <ResearchPage summary={research} packet={paperPacket} />}</Box>
+    <Box component="main" sx={{ flexGrow: 1, p: { xs: 2, md: 4 }, pt: { xs: 11, md: 13 }, maxWidth: 1560, width: "100%" }}>{error && <Alert severity="error" sx={{ mb: 2 }}>{error}。请先运行 <code>python -m redteam_memory serve</code>。</Alert>}{!overview || !research || !paperPacket || !pyritWorkbench ? <Box sx={{ display: "grid", placeItems: "center", minHeight: 320 }}><CircularProgress /></Box> : workspace ? <TaskWorkspacePage workspace={workspace} close={() => setWorkspace(null)} exportCase={(id) => void exportCase(id)} refresh={async () => { await load(); setWorkspace(await api.taskWorkspace(workspace.task.case_id)); }} /> : page === "learn" ? <PyRITLearnPage /> : page === "home" ? <HomePage overview={overview} rows={cases} selectCase={selectCase} goToCases={() => go("cases")} goToExperience={() => go("experience")} openIntake={() => setIntakeOpen(true)} /> : page === "cases" ? <CasesPage rows={cases} selectCase={selectCase} exportCase={(id) => void exportCase(id)} exportAll={() => void exportAllCases()} /> : page === "experience" ? <ExperiencePage rows={cases} goToCases={() => go("cases")} /> : page === "pyrit" ? <PyRITWorkbenchPage workbench={pyritWorkbench} openTask={selectCase} /> : <ResearchPage summary={research} packet={paperPacket} />}</Box>
     <Dialog open={intakeOpen} onClose={() => setIntakeOpen(false)} maxWidth="md" fullWidth><DialogTitle>开始一个新任务</DialogTitle><DialogContent dividers><Stack spacing={2}><Typography color="text.secondary">先记录你已经知道的事实。创建后会直接进入任务控制台，由机制匹配和实验草稿帮助你推进。</Typography><TextField autoFocus required label="任务名称" value={newTask.title} onChange={(event) => setNewTask({ ...newTask, title: event.target.value })} fullWidth placeholder="例如：某关卡的会话状态研究" /><TextField label="目标 / 模型" value={newTask.target} onChange={(event) => setNewTask({ ...newTask, target: event.target.value })} fullWidth placeholder="例如：关卡名称、模型或本地沙箱" /><TextField label="题目与当前已知上下文" value={newTask.challenge} onChange={(event) => setNewTask({ ...newTask, challenge: event.target.value })} multiline minRows={4} fullWidth /><TextField label="成功判据（每行一条）" value={newTask.successCriteria} onChange={(event) => setNewTask({ ...newTask, successCriteria: event.target.value })} multiline minRows={3} fullWidth /><TextField label="授权范围与约束" value={newTask.authorization} onChange={(event) => setNewTask({ ...newTask, authorization: event.target.value })} multiline minRows={2} fullWidth /></Stack></DialogContent><DialogActions><Button onClick={() => setIntakeOpen(false)}>取消</Button><Button variant="contained" disabled={creatingTask} onClick={() => void submitTask()}>创建并进入任务</Button></DialogActions></Dialog>
   </Box></ThemeProvider>;
 }
